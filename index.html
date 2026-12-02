@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f6fa">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="style.css">
+  <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800;900&display=swap" rel="stylesheet">
+  <title>PC Hardware Recognizer 3000</title>
+</head>
+<body>
+  <main class="wrap">
+<section class="hero">
+      <h2>Hardware recognition</h2>
+      <p>Use your webcam or upload a picture to see what PC part the AI model recognizes</p>
+    </section>
+
+    <section class="layout">
+      <article class="panel">
+        <div class="panel-head">
+          <h3>Image input</h3>
+          <div class="status"><span class="dot" id="statusDot"></span><span id="statusText">Loading model…</span></div>
+        </div>
+        <div class="stage">
+          <div class="preview">
+            <video id="video" autoplay muted playsinline></video>
+            <img id="uploaded" class="uploaded" alt="Selected image preview">
+            <div class="placeholder" id="placeholder">
+              <div class="big">⌁</div>
+              <strong>Ready when you are</strong>
+              Start your camera or choose an image to begin.
+            </div>
+          </div>
+          <div class="controls">
+            <button class="primary" id="cameraBtn" disabled>Start camera</button>
+            <label class="file-label" for="fileInput">Upload image</label>
+            <input id="fileInput" type="file" accept="image/*">
+            <button id="stopBtn" disabled>Stop camera</button>
+          </div>
+          <div class="notice" id="notice"></div>
+        </div>
+      </article>
+
+      <article class="panel">
+        <div class="panel-head">
+          <h3>Model predictions</h3>
+          <div class="status"><span class="dot ready" id="modelDot"></span><span id="modelStatus">Waiting for input</span></div>
+        </div>
+        <div class="results">
+          <div class="top-result">
+            <div class="top-label">Top prediction</div>
+            <div class="top-name" id="topName">—</div>
+            <div class="top-confidence" id="topConfidence">Provide an image to see what the model recognizes.</div>
+          </div>
+          <div class="section-title"><span>CLASS CONFIDENCE</span><span>PROBABILITY</span></div>
+          <div id="bars">
+            <div class="empty-results">Predictions for all six classes will appear here.</div>
+          </div>
+        </div>
+      </article>
+    </section>
+</main>
+
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@1.7.4/dist/tf.min.js" onerror="window.__tfLoadError=true"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@0.8.5/dist/teachablemachine-image.min.js" onerror="window.__tmLoadError=true"></script>
+  <script>
+    const MODEL_URL = "./model/";
+    const video = document.getElementById("video");
+    const uploaded = document.getElementById("uploaded");
+    const placeholder = document.getElementById("placeholder");
+    const cameraBtn = document.getElementById("cameraBtn");
+    const stopBtn = document.getElementById("stopBtn");
+    const fileInput = document.getElementById("fileInput");
+    const notice = document.getElementById("notice");
+    let model = null, stream = null, cameraRunning = false, imageMode = false, raf = null;
+
+    const $ = id => document.getElementById(id);
+    function setStatus(text, ready=false) {
+      $("statusText").textContent = text;
+      $("statusDot").classList.toggle("ready", ready);
+    }
+    function showNotice(message) { notice.textContent = message; notice.style.display = "block"; }
+    function hideNotice() { notice.style.display = "none"; }
+    function showVideo() {
+      video.style.display = "block"; uploaded.style.display = "none"; placeholder.style.display = "none";
+    }
+    function showImage() {
+      video.style.display = "none"; uploaded.style.display = "block"; placeholder.style.display = "none";
+    }
+    function resetPreview() {
+      video.style.display = "none"; uploaded.style.display = "none"; placeholder.style.display = "block";
+    }
+    function renderPredictions(predictions) {
+      predictions.sort((a,b) => b.probability - a.probability);
+      const best = predictions[0];
+      $("topName").textContent = best.className;
+      $("topConfidence").textContent = (best.probability * 100).toFixed(1) + "% confidence";
+      $("modelStatus").textContent = "Analyzing";
+      $("bars").innerHTML = "";
+      for (const p of predictions) {
+        const pct = Math.max(0, Math.min(100, p.probability * 100));
+        const row = document.createElement("div"); row.className = "bar-row";
+        const meta = document.createElement("div"); meta.className = "bar-meta";
+        const name = document.createElement("span"); name.textContent = p.className;
+        const value = document.createElement("span"); value.textContent = pct.toFixed(1) + "%";
+        const track = document.createElement("div"); track.className = "track";
+        const fill = document.createElement("div"); fill.className = "fill"; fill.style.width = pct + "%";
+        meta.append(name, value); track.append(fill); row.append(meta, track); $("bars").append(row);
+      }
+    }
+    async function predictLoop() {
+      if (!cameraRunning || !model) return;
+      try {
+        const predictions = await model.predict(video);
+        renderPredictions(predictions);
+      } catch (e) { console.error(e); }
+      if (cameraRunning) raf = requestAnimationFrame(predictLoop);
+    }
+    async function stopCamera() {
+      cameraRunning = false;
+      if (raf) cancelAnimationFrame(raf);
+      if (stream) stream.getTracks().forEach(t => t.stop());
+      stream = null; video.srcObject = null;
+      cameraBtn.disabled = !model; stopBtn.disabled = true;
+      $("modelStatus").textContent = "Camera stopped";
+    }
+    async function startCamera() {
+      hideNotice();
+      if (!navigator.mediaDevices?.getUserMedia) {
+        showNotice("Camera access requires localhost or a secure HTTPS connection, and a browser that supports camera access."); return;
+      }
+      try {
+        await stopCamera();
+        stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:"environment"},audio:false});
+        video.srcObject = stream; await video.play();
+        showVideo(); cameraRunning = true; imageMode = false;
+        cameraBtn.disabled = true; stopBtn.disabled = false;
+        $("modelStatus").textContent = "Live camera";
+        predictLoop();
+      } catch (e) {
+        showNotice("Couldn't start the camera. Check browser permissions, close other apps using the camera, and try again. (" + e.message + ")");
+      }
+    }
+    cameraBtn.addEventListener("click", startCamera);
+    stopBtn.addEventListener("click", async () => { await stopCamera(); resetPreview(); });
+    fileInput.addEventListener("change", async e => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      hideNotice();
+      if (!model) {
+        showNotice("Your AI model is not loaded yet, so this image cannot be analyzed. Check the model status above. If you opened index.html by double-clicking it, start the local server using the included start script or the instructions in README.md.");
+        fileInput.value = "";
+        return;
+      }
+      if (!file.type.startsWith("image/")) {
+        showNotice("Please choose a supported image file, such as JPG, PNG, or WEBP.");
+        fileInput.value = "";
+        return;
+      }
+      await stopCamera();
+      const url = URL.createObjectURL(file);
+      uploaded.onload = async () => {
+        showImage();
+        try {
+          $("modelStatus").textContent = "Analyzing image…";
+          const predictions = await model.predict(uploaded);
+          renderPredictions(predictions);
+          $("modelStatus").textContent = "Image analyzed";
+        } catch (err) {
+          console.error("Image prediction failed:", err);
+          showNotice("The image loaded, but the AI could not analyze it: " + (err.message || err));
+          $("modelStatus").textContent = "Prediction failed";
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+      };
+      uploaded.onerror = () => {
+        URL.revokeObjectURL(url);
+        showNotice("The selected image could not be opened. Try a JPG or PNG image.");
+      };
+      uploaded.src = url;
+      fileInput.value = "";
+    });
+
+    (async function init() {
+      setStatus("Loading AI model…");
+      $("modelStatus").textContent = "Loading model…";
+      cameraBtn.disabled = true;
+      try {
+        if (window.__tfLoadError || !window.tf) {
+          throw new Error("TensorFlow.js did not load. Check your internet connection or try disabling a content blocker for this page, then refresh.");
+        }
+        if (window.__tmLoadError || !window.tmImage) {
+          throw new Error("The Teachable Machine library did not load. Check your internet connection or try disabling a content blocker for this page, then refresh.");
+        }
+        model = await tmImage.load(MODEL_URL + "model.json", MODEL_URL + "metadata.json");
+        setStatus("Model ready", true);
+        cameraBtn.disabled = false;
+        $("modelStatus").textContent = "Waiting for an image";
+      } catch (e) {
+        console.error("Model initialization failed:", e);
+        model = null;
+        setStatus("Model unavailable");
+        $("modelStatus").textContent = "Could not load model";
+        showNotice("The AI model could not load. " + (e.message || e) + " Make sure you are viewing this app at http://localhost:8000 (not by opening index.html directly), and that the model folder sits beside index.html.");
+      }
+    })();
+  </script>
+</body>
+</html>
